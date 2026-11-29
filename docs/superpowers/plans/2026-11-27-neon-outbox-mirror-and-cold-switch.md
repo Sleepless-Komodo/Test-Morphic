@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: ready to implement after gate H0 · Written 2026-11-27 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phase 0 done; Phase 1 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -14,8 +14,22 @@ When this plan and your own judgment disagree, follow the plan and report the di
 3. When the phase's **Acceptance** checks all pass, stop and write the **Report** (Section 0.1).
    Do not start the next phase.
 4. If any **Stop condition** happens, stop right away, change nothing else, and report.
-5. **Gate:** do not start Phase 1 until the human confirms gate **H0** (Phase 8) is done:
-   logical replication can be enabled on both Neon projects, and Local Postgres is version 13 or newer.
+5. **Gate:** do not start Phase 1 until every **H0** box in Phase 8 is checked.
+6. Agents never edit this file. The human ticks the boxes in 0.2 and Phase 8.
+
+### 0.2 Progress (human ticks these; the human-only steps live in Phase 8 as checkboxes, not here)
+
+- [x] Plan committed on branch `feat/db-replication-mirror` (commit `0e2c322`, 2026-11-29)
+- [x] Phase 0 — done 2026-11-29. Baseline on `morphic_test`: 607 tests, 600 pass, 7 fail, 0 skipped
+      (failing: 1 `logger.test.ts` CONNECT_TIMEOUT, 1 `gateway.test.ts` P2-04, 4 `payments.test.ts` and 1 `phase5-payments.test.ts` with status 503; causes not investigated)
+- [ ] Phase 1 — H0 done (2026-11-29)
+- [ ] Phase 2
+- [ ] Phase 3
+- [ ] Phase 4
+- [ ] Phase 5 (review the diff carefully)
+- [ ] Phase 6 — needs H1 (done)
+- [ ] Phase 7
+- [ ] Production setup: Phase 8 H2–H5
 
 ### 0.1 Report format (end of every session)
 
@@ -50,7 +64,9 @@ A phase's Scope box may narrow these rules further. It never widens them beyond 
 
 ### 1.2 Forbidden actions (every phase)
 
-- Never connect to a production or Neon database. Only use databases named `morphic_*_test` on `localhost`/`127.0.0.1`.
+- Never connect to a production or Neon database. Only use `morphic_test` or databases named `morphic_*_test` on `localhost`/`127.0.0.1`.
+  Before the first test run of a session, ask the human to confirm that `.env.test` `DATABASE_URL` names `morphic_test`
+  (`grep '^DATABASE_URL' .env.test | sed -E 's#.*@##'`, run by the human). `test-guard.ts` checks only the host.
 - Never run `pnpm db:migrate`, `pnpm db:seed`, `pnpm db:sync-*`, `pnpm db:mirror-*` or `pnpm db:switch-to-cold`
   unless the phase explicitly tells you to and names a `*_test` database URL.
 - Never run `CREATE SUBSCRIPTION`, `CREATE PUBLICATION` or `pg_create_logical_replication_slot` by hand. Only the code from this plan, inside tests, may do that.
@@ -127,7 +143,7 @@ These were checked against the code on 2026-11-27 (commit `d1be774`).
   An unfinished initial copy can also leave table-sync slots named `pg_<oid>_sync_<relid>_<sysid>` on the publisher, which keep reserving WAL.
 - Neon docs ("Connect to Neon securely"): libpq accepts `channel_binding` only from version 13; older clients fail with `invalid connection option`. The subscription conninfo (used by Local's libpq) keeps it, so **Local must be Postgres 13+**.
 - The boot sync runs inside `runLeased('db-fallback-sync', …)`, which skips the run if the lease was taken in the last 0.8 × interval (8 min by default).
-- `tracker.ok()` resets the failure count and never sends an alert, even at level `warn`. Only `tracker.fail()` and `tracker.block()` alert.
+- `tracker.ok()` resets the failure count and raises no failure alert, even at level `warn`; it sends a recovery alert only if a failure alert was sent before. Failure alerts come only from `tracker.fail()` and `tracker.block()`.
 - postgres-js refuses a raw `BEGIN` on a pool with `max > 1`. **Every connection in this plan is opened with `max: 1`**, which makes raw `BEGIN`/`COMMIT` safe.
 - Postgres: `ON DELETE RESTRICT` is never deferrable. This plan does not use `DEFERRABLE` anywhere.
 - Postgres logical replication: copies INSERT/UPDATE/DELETE/TRUNCATE of the published tables in commit order. **Schema changes (DDL) are not replicated.** Sequences are not replicated (we have none).
@@ -983,7 +999,7 @@ In the root `package.json` → `scripts`, add:
          tracker.fail('kind=replication', { trigger }, new Error('slot has no confirmed position'), { alertAfter });
          return;
        }
-       // ok() resets the failure count and never alerts. A subscriber whose apply worker keeps failing reconnects and can
+       // ok() resets the failure count and raises no failure alert. A subscriber whose apply worker keeps failing reconnects and can
        // look "active", so progress is the real health signal: the confirmed position must move when WAL is waiting.
        const stalled = lastConfirmedLsn !== null && s.confirmedLsn === lastConfirmedLsn && s.lagBytes > STALL_MIN_LAG_BYTES;
        lastConfirmedLsn = s.confirmedLsn;
@@ -1137,48 +1153,33 @@ the failing test and error. Do not edit `packages/db/**` in this phase.
 
 ## Phase 8 — Operator runbook (HUMAN ONLY; agents must not run these)
 
+Tick each box when done. Lines marked *verified* were checked by command output, not only reported.
+
 ### H0. Gate (before Phase 1)
-1. In the Neon console of **both** projects, open Settings → Postgres → Logical replication.
-   - If the option is not available on the Free plan: **stop**. This plan cannot be used; tell the plan owner.
-   - Enable it at a quiet hour. **It restarts the compute (connections drop) and cannot be undone.**
-   - Check with `SHOW wal_level;` → `logical`.
-2. On Local: `psql -c 'show server_version;'` → must be **13 or newer** (the subscription connection string keeps `channel_binding`, which libpq accepts only from 13).
+- [x] **Neon project A (active):** Settings → Postgres → Logical replication → Enable. Do it at a quiet hour:
+      **it restarts the compute (connections drop) and cannot be undone.** If the option is missing on the Free plan, stop: this plan cannot be used.
+- [x] **Neon project B (cold):** same as above (no traffic, so any time).
+- [x] In the SQL Editor of **each** project: `SHOW wal_level;` → `logical`.
+      (Reported done by the owner on 2026-11-29 for both projects. Not verified by an agent: the Neon connection available to agents cannot see these projects.)
+- [x] Local (HP) Postgres is 13 or newer: **18.6** (reported 2026-11-29). Needed because the subscription connection string keeps
+      `channel_binding`, which libpq accepts only from 13.
 
 ### H1. Test database (native Postgres in WSL; needed before Phase 0's tests and before Phase 6)
-1. Start the cluster (it does not start by itself in WSL):
-   ```bash
-   sudo pg_ctlcluster 16 main start
-   pg_lsclusters            # Status must be "online"
-   ```
-2. Turn on logical WAL (needed by the replication tests) and restart:
-   ```bash
-   sudo -u postgres psql -c "ALTER SYSTEM SET wal_level = logical;"
-   sudo pg_ctlcluster 16 main restart
-   sudo -u postgres psql -tAc "SHOW wal_level;"   # must print: logical
-   ```
-3. Create the test role if it does not exist. It must be a **superuser** (tests create subscriptions). Use the user and password
-   from your `.env.test` `DATABASE_URL` (the example file uses `morphic` / `morphic`):
-   ```bash
-   sudo -u postgres psql -c "CREATE ROLE morphic LOGIN SUPERUSER PASSWORD 'morphic';"
-   ```
-   If it already exists: `sudo -u postgres psql -c "ALTER ROLE morphic SUPERUSER;"`.
-4. Create the databases (an "already exists" error is fine). `morphic_test` is the one in `.env.test.example`:
-   ```bash
-   for db in morphic_test morphic_a_test morphic_local_test morphic_b_test; do
-     sudo -u postgres psql -c "CREATE DATABASE $db OWNER morphic"
-   done
-   ```
-5. Migrate them:
-   ```bash
-   for db in morphic_test morphic_a_test morphic_local_test morphic_b_test; do
-     DATABASE_URL="postgresql://morphic:morphic@localhost:5432/$db" pnpm db:migrate
-   done
-   ```
-6. After every WSL restart, run step 1 again before running tests.
+- [x] Cluster started: `sudo pg_ctlcluster 16 main start`; `pg_lsclusters` → `online` (*verified* 2026-11-29).
+- [x] Logical WAL on: `sudo -u postgres psql -c "ALTER SYSTEM SET wal_level = logical;"`, then `sudo pg_ctlcluster 16 main restart`;
+      `SHOW wal_level` → `logical` (*verified* 2026-11-29).
+- [x] Test role `morphic` (password from `.env.test`) exists and is a **superuser** (tests create subscriptions):
+      `sudo -u postgres psql -c "ALTER ROLE morphic SUPERUSER;"` (*verified* `rolsuper = t`, 2026-11-29).
+- [x] Databases `morphic_test`, `morphic_a_test`, `morphic_local_test`, `morphic_b_test` exist (*verified* 2026-11-29).
+      To create one that is missing: `sudo -u postgres psql -c "CREATE DATABASE <name> OWNER morphic"`.
+- [x] All four migrated: 24 of 24 journal migrations applied, and a re-run of
+      `DATABASE_URL="postgresql://morphic:morphic@localhost:5432/<db>" pnpm db:migrate` changed nothing (*verified* 2026-11-29).
+      Note: `drizzle/0005_sweet_api_key_encrypted.sql` and `drizzle/0006_drop_api_key_encrypted.sql` are not in the Drizzle journal, so they never run. This predates this plan.
+- **After every WSL restart:** `sudo pg_ctlcluster 16 main start` again before running tests (WSL here runs without systemd).
 
 ### H2. Local (HP) one-time setup
-1. Back up Local (Section 0.4 of the migration doc) and test the restore. Bootstrap empties Local, including old `request_logs`.
-2. Migrate Local as the owner: `DATABASE_URL='<local owner URL>' pnpm db:migrate`. Then, as the Local superuser, give the app role
+- [ ] Back up Local (Section 0.4 of the migration doc) and test the restore. Bootstrap empties Local, including old `request_logs`.
+- [ ] Migrate Local as the owner: `DATABASE_URL='<local owner URL>' pnpm db:migrate`. Then, as the Local superuser, give the app role
    access to tables created by that owner, now and in future migrations:
    ```sql
    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO morphic_app;
@@ -1186,32 +1187,33 @@ the failing test and error. Do not edit `packages/db/**` in this phase.
      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO morphic_app;
    ```
    Without this, `pnpm db:mirror-verify` and `pnpm db:switch-to-cold` (which read Local as `morphic_app`) fail with `42501 permission denied`.
-3. Add `DATABASE_URL_FALLBACK_ADMIN=<Local superuser URL>` to the HP `.env` only (never Vercel).
-4. Migrate both Neon projects: `pnpm db:migrate` (active) and `DATABASE_URL='<other Neon>' pnpm db:migrate`.
+- [ ] Add `DATABASE_URL_FALLBACK_ADMIN=<Local superuser URL>` to the HP `.env` only (never Vercel).
+- [ ] Migrate both Neon projects: `pnpm db:migrate` (active) and `DATABASE_URL='<other Neon>' pnpm db:migrate`.
 
 ### H3. First bootstrap
-1. Stop the API.
-2. `pnpm db:mirror-bootstrap -- --dry-run`, then `pnpm db:mirror-bootstrap`.
-3. `pnpm db:mirror-verify` → `Verdict: MATCH`.
+- [ ] Stop the API.
+- [ ] `pnpm db:mirror-bootstrap -- --dry-run`, then `pnpm db:mirror-bootstrap`.
+- [ ] `pnpm db:mirror-verify` → `Verdict: MATCH`.
 
 ### H4. Enable the replication engine
-1. HP `.env`: `DB_SYNC_ENGINE=replication`, `DB_FAILOVER_ENABLED=false`. Keep `DB_SYNC_INTERVAL_MS=600000`.
-2. Start the API. The log must show `[db-sync] startup ... engine=replication` and `[db-sync] ok kind=replication trigger=boot`.
-3. Make one small test payment. Within a few seconds, the payment row is on Local
+- [ ] Telegram ops alerts still arrive (the mirror health check reports only through them). Look for a recent alert in the chat, or ask the maintainer how to trigger a test alert.
+- [ ] HP `.env`: `DB_SYNC_ENGINE=replication`, `DB_FAILOVER_ENABLED=false`. Keep `DB_SYNC_INTERVAL_MS=600000`.
+- [ ] Start the API. The log must show `[db-sync] startup ... engine=replication` and `[db-sync] ok kind=replication trigger=boot`.
+- [ ] Make one small test payment. Within a few seconds, the payment row is on Local
    (`pnpm db:mirror-verify` while the site is quiet, or check the row by id).
-4. Rollback at any time: `DB_SYNC_ENGINE=legacy`, restart. The subscription keeps running harmlessly; drop it with
+- Rollback at any time: `DB_SYNC_ENGINE=legacy`, restart. The subscription keeps running harmlessly; drop it with
    `pnpm db:mirror-bootstrap` later or leave it.
 
 ### H5. Neon compute size and when to switch
-1. In both Neon projects, fix the compute size at **0.25 CU** (no autoscaling). Neon is awake 24/7 (60 s jobs plus the replication
+- [ ] In both Neon projects, fix the compute size at **0.25 CU** (no autoscaling). Neon is awake 24/7 (60 s jobs plus the replication
    subscriber), so each project burns 6 CU-hours a day and lasts 100 ÷ 6 ≈ **16.7 days**.
-2. Confirm in the console that both projects reset their quota on the **same day** (same organization / billing period).
-3. **The switch window is narrow.** A 31-day month needs 186 CU-hours against 200 available. The second project must last
+- [ ] Confirm in the console that both projects reset their quota on the **same day** (same organization / billing period).
+- **The switch window is narrow.** A 31-day month needs 186 CU-hours against 200 available. The second project must last
    from the switch until the reset, so the active project must already have used **at least 86 CU-hours** when you switch,
    and less than 100 or it shuts down first.
    - Switch when the active project shows **between 88 and 96 CU-hours** used (about day 15–16). Check usage in the console every day from day 13.
    - Switching earlier (for example at 80 CU-hours) makes the second project run out **before** the reset, and both are then suspended.
-4. Optional safety net: keep a **third** free Neon project migrated and ready (the Free plan allows up to 100 projects).
+- [ ] Optional safety net: keep a **third** free Neon project migrated and ready (the Free plan allows up to 100 projects).
    It gives 300 CU-hours a month and turns the narrow window into a wide one. It is used with the same `db:switch-to-cold` steps.
 
 ### Monthly switch (active Neon → Local → cold Neon)
@@ -1235,8 +1237,8 @@ start the API, turn maintenance off. The cold database holds only a copy, so it 
   - **Adding** a table or column: migrate **Local first**, then the active Neon, then the cold Neon.
   - **Dropping** a column or table: migrate the **active Neon first**, then Local, then the cold Neon.
     (If Local drops a column first, Neon keeps sending it and replication stops.)
-  - After migrating Local as the owner, the default privileges from H2.2 give `morphic_app` access to new tables. If a migration ran as a
-    different role, repeat the `GRANT` from H2.2.
+  - After migrating Local as the owner, the default privileges from H2 ("Migrate Local as the owner") give `morphic_app` access to new tables. If a migration ran as a
+    different role, repeat the `GRANT` from that H2 step.
 - A new table must have a primary key and must be added to `SYNC_PLAN` (otherwise `unknown-table` blocks every mirror command).
   To mirror it **without** re-copying everything (which costs Neon egress against the 5 GB monthly limit):
   1. Migrate Local, then the active Neon.
