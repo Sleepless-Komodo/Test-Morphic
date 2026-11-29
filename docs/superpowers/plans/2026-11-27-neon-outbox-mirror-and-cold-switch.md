@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–3 done; Phase 4 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–4 done; Phase 5 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -42,7 +42,11 @@ When this plan and your own judgment disagree, follow the plan and report the di
       - Done: created `mirror-replication.ts` (identical to the plan's code block, checked with `diff`); added one export line to `index.ts`.
       - Checks: db and api typecheck pass. `index.ts` and `mirror-replication.ts` both load when imported first, with all 9 functions
         exported. The test suite was not run. No database was used, so no replication function has run yet.
-- [ ] Phase 4
+- [x] Phase 4 — done 2026-11-29.
+      - Done: 3 mirror CLIs and their package scripts. Typecheck and Acceptance pass; no CLI logic has run against a database.
+      - Beyond the plan: `--prepare` refuses `--dry-run` / `--skip-source-check`, writes an audit report and exits 1 if the
+        mirror is not active.
+      - Open: `db:switch-to-cold` first uses the Local admin URL after cold is committed.
 - [ ] Phase 5 (review the diff carefully)
 - [ ] Phase 6 — needs H1 (done)
 - [ ] Phase 7
