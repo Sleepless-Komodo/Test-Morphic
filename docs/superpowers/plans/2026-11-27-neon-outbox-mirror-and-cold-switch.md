@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–4 done; Phase 5 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–5 done (Phase 5 without a test run); Phase 6 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -47,7 +47,44 @@ When this plan and your own judgment disagree, follow the plan and report the di
       - Beyond the plan: `--prepare` refuses `--dry-run` / `--skip-source-check`, writes an audit report and exits 1 if the
         mirror is not active.
       - Open: `db:switch-to-cold` first uses the Local admin URL after cold is committed.
-- [ ] Phase 5 (review the diff carefully)
+- [x] Phase 5 — done 2026-11-29; ticked at the owner's request. **The test suite was not run**, so the third Acceptance
+      check (same results as the Phase 0 baseline) is **not verified**.
+      - Done: created `sync-engine.ts` and `db-mirror-monitor.ts` (both identical to the plan's code blocks, checked with `diff`);
+        edited `db-failover-monitor.ts`, `db-sync-queue.ts` and `db-sync-log.ts` as listed. No deviation in the code.
+      - Checks: db and api typecheck pass. `git status --short` showed only the five allowed files.
+      - What happened: the agent needs the owner's `.env.test` database check before any test run. The result line in the
+        request was empty, and when asked, the owner chose not to run the tests. The new code has not run at all.
+      - Open: run the full suite and compare by test name and error with Phase 0. Phase 6 runs it too; a baseline failure
+        there can come from Phase 5. The Phase 6 test list calls the health job only in test 13 and has no test for the
+        new guards (queue, boot sync, `runFallbackSyncJob`, startup log).
+      - How it works:
+        - `DB_SYNC_ENGINE` picks the engine. Only the exact value `replication` turns the new one on; anything else,
+          including a typo, means `legacy`. The startup log prints `engine=`. To roll back, set `legacy` and restart.
+        - With `replication`, the API copies no data: Postgres logical replication does (set up by `db:mirror-bootstrap`).
+          Sync-on-write is off (`reason=replication-engine`), and the periodic and boot syncs run a health check instead.
+        - The periodic check runs every `DB_SYNC_INTERVAL_MS` (needs `DATABASE_URL_FALLBACK` and a value above 0) under the
+          `db-fallback-sync` lease. The boot check skips the lease.
+        - The check reads the `morphic_mirror` slot on the active Neon. It does not compare data (`db:mirror-verify` does).
+          It is skipped when no fallback is configured or failover is active. First matching row wins:
+
+          | Condition | Result | Alert after |
+          |---|---|---|
+          | Slot missing | `BLOCKED reason=no-subscriber` | first time, once until the next `ok` |
+          | Subscriber not connected, or no confirmed position | `FAIL` | 3 failures in a row (boot: 1) |
+          | Position unchanged since the last check and lag > 1 MiB | `FAIL` stalled | 1 |
+          | Lag > 64 MiB | `FAIL` | 1 |
+          | None of the above | `ok` | no failure alert |
+          | The check itself throws | `FAIL` | 3 failures in a row (boot: 1) |
+
+          `FAIL` alerts have a 10-minute cooldown. A `BLOCKED` alert gets no recovery message of its own. The last position is
+          kept in memory, so the first check after a restart cannot detect a stall.
+        - Startup log: `syncOnWrite=off`; it warns if failover is on and logs an error if the interval is 0. It only
+          reports: `DB_FAILOVER_ENABLED=false` is still required and is not enforced.
+        - No boot check happens if the startup parity check fails or times out, Local is not usable, the active database is
+          unreachable, or `DB_SYNC_ON_BOOT=false`. The periodic check still runs.
+      - Known wording gaps, left as the plan says: with `replication`, a `DRIFT` verdict can still log
+        "running catch-up sync now" (only the health check runs); the `DB_SYNC_ON_WRITE=false` warning still mentions the
+        periodic sync; the comment above `block` mentions only the primary-behind case.
 - [ ] Phase 6 — needs H1 (done)
 - [ ] Phase 7
 - [ ] Production setup: Phase 8 H2–H5
