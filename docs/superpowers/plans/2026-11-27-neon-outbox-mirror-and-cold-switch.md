@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–5 done (Phase 5 without a test run); Phase 6 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–5 done; Phase 6 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -47,16 +47,20 @@ When this plan and your own judgment disagree, follow the plan and report the di
       - Beyond the plan: `--prepare` refuses `--dry-run` / `--skip-source-check`, writes an audit report and exits 1 if the
         mirror is not active.
       - Open: `db:switch-to-cold` first uses the Local admin URL after cold is committed.
-- [x] Phase 5 — done 2026-11-29; ticked at the owner's request. **The test suite was not run**, so the third Acceptance
-      check (same results as the Phase 0 baseline) is **not verified**.
+- [x] Phase 5 — done 2026-11-29. All Acceptance checks pass.
       - Done: created `sync-engine.ts` and `db-mirror-monitor.ts` (both identical to the plan's code blocks, checked with `diff`);
         edited `db-failover-monitor.ts`, `db-sync-queue.ts` and `db-sync-log.ts` as listed. No deviation in the code.
       - Checks: db and api typecheck pass. `git status --short` showed only the five allowed files.
-      - What happened: the agent needs the owner's `.env.test` database check before any test run. The result line in the
-        request was empty, and when asked, the owner chose not to run the tests. The new code has not run at all.
-      - Open: run the full suite and compare by test name and error with Phase 0. Phase 6 runs it too; a baseline failure
-        there can come from Phase 5. The Phase 6 test list calls the health job only in test 13 and has no test for the
-        new guards (queue, boot sync, `runFallbackSyncJob`, startup log).
+      - What happened: the phase was first committed without a test run, because the `.env.test` database check was missing.
+        The owner later confirmed that `.env.test` names local `morphic_test`. A first run was stopped and discarded because
+        the test Postgres was down; the owner started it and the suite was rerun.
+      - Full suite on `morphic_test` (commit `1fa7b09`): 607 tests, 601 pass, 6 fail, 0 skipped, about 101 s. No new failure:
+        `gateway.test.ts` P2-04, 4 in `payments.test.ts` and 1 in `phase5-payments.test.ts` (all 5 payment failures got
+        status 503) match the baseline. The plan does not record the 4 `payments.test.ts` names, so those were matched by file,
+        count and status. The Phase 0 `logger.test.ts` failure did not appear, and P1-04 passed.
+      - Open: the run does not show that the `replication` engine works; its log never mentions it. The Phase 6 test list
+        calls the health job only in test 13 and has no test for the new guards (queue, boot sync, `runFallbackSyncJob`,
+        startup log).
       - How it works:
         - `DB_SYNC_ENGINE` picks the engine. Only the exact value `replication` turns the new one on; anything else,
           including a typo, means `legacy`. The startup log prints `engine=`. To roll back, set `legacy` and restart.
