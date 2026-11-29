@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0, Phase 0 and Phase 1 done; Phase 2 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–2 done; Phase 3 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -33,7 +33,11 @@ When this plan and your own judgment disagree, follow the plan and report the di
         The other 6 match Phase 0 by file and error (payments by status 503).
       - `gateway.test.ts` alone: 37 tests, 36 pass, only P2-04 fails; P1-04 passes in 0.8 s. The full suite was not rerun,
         and why it was slow is not known. P1-04 counts requests per clock minute, so a slow run can fail it again.
-- [ ] Phase 2
+- [x] Phase 2 — done 2026-11-29.
+      - Done: created `db-clone.ts` (identical to the plan's code block); added one export line to `index.ts`.
+      - Checks: db and api typecheck pass, so the `.readable()` / `.writable()` cast fallback was not needed.
+        `index.ts` and `db-clone.ts` both load when imported first. No database was used, so clone and compare have not run yet.
+      - Open: **KI-1** (end of Phase 2), kept as planned by the owner's decision.
 - [ ] Phase 3
 - [ ] Phase 4
 - [ ] Phase 5 (review the diff carefully)
@@ -615,6 +619,77 @@ export async function waitUntilMatch(
 for example `(src.unsafe(text) as any).readable()`, and add the comment
 `// postgres-js types omit readable/writable on unsafe()`. Do not change the SQL.
 
+### Known issue KI-1: `cloneDatabase` can throw after cold is already committed
+
+**Decision (owner, 2026-11-29): not fixed; the code follows this plan.** Agents must not apply the fix below unless the
+human explicitly asks. Found by reading the code; it has not been reproduced in a test.
+
+**Cause.** The success path commits the destination first, then the source:
+
+```ts
+await dst`commit`;     // live run: cold now holds the new data, permanently
+dstOpen = false;
+await src`commit`;     // if this throws, the catch block cannot undo the destination commit
+srcOpen = false;
+```
+
+If `src commit` throws (for example the connection to Local drops right there), `cloneDatabase` throws although the copy
+was verified and committed. The function's comment ("Any failure or mismatch rolls back and leaves the destination
+untouched") is wrong for this one case. In a dry run the destination is already rolled back, so only the report is wrong.
+
+**Effect on `db:switch-to-cold` (4.4, live run).** The error arrives at step 6:
+
+| Item | State |
+|---|---|
+| Cold Neon | Full, verified copy of Local |
+| Audit report | `failed` (misleading) |
+| Local subscription and old active slot | Unchanged, because step 7 never ran |
+| `NEXT (manual)` steps | Not printed |
+
+The output does not say whether the error happened before or after the destination commit.
+**Do not assume that a failed switch left cold untouched.**
+
+**Recovery with the current code.** Keep maintenance on, the API stopped and the URLs unchanged. Fix the Local connection,
+then run `pnpm db:switch-to-cold` again. By the code in this plan this is safe: Local has not changed, the freshness guard
+(4.4 step 2) rejects cold only when its newest rows are **later** than Local's (equal rows pass), and the clone truncates
+cold before it copies. No data loss follows from this issue as long as the URLs are swapped only after `NEXT (manual)` is printed.
+
+**How to fix it later.** The source transaction is read-only, so once the destination outcome is final, a failed
+`src commit` loses no data. Turn it into a recorded warning (rule 1.4: printed **and** written into audit `details`).
+
+1. `packages/db/src/db-clone.ts`
+   - Add `warnings: string[];` to `CloneReport`.
+   - Add `import { sanitizeErrorForLog } from './index.ts';`.
+   - Replace everything from `await src`` `commit`` ` through the `return` of the success path with:
+     ```ts
+     // The destination outcome is already final here, and the source transaction is read-only.
+     const warnings: string[] = [];
+     try {
+       await src`commit`;
+     } catch (err) {
+       console.warn(`[db-clone] source commit failed after the destination finished: ${sanitizeErrorForLog(err)}`);
+       warnings.push(`source-commit-failed: ${err instanceof Error ? err.name : 'unknown'}`);
+     }
+     srcOpen = false;
+     return { tables, ledgerMatches, committed: !o.dryRun, warnings };
+     ```
+     Leave `dstOpen = false;` above it. Do not swap the two commits and do not touch the `catch` or `finally` blocks.
+   - Change the function comment to say that a failure **before the destination commit** rolls back.
+2. `packages/db/src/cli-switch-to-cold.ts` (created in Phase 4; if it does not exist yet, change 4.4 steps 6 and 10 instead):
+   put `report.warnings` into the `details` of `audit.finish` in both the dry-run exit and the final `succeeded` call.
+   If a later step fails, put them into the `failed` call too. A warning alone does not stop the run: step 7 continues.
+3. `apps/api/src/lib/db-mirror.integration.test.ts` (Phase 6): the existing tests need no change. To test the fix, add an
+   option such as `beforeSourceCommit?: () => Promise<void>` to `CloneOptions`, call it just before `src commit`, and use it to
+   end the source backend with `pg_terminate_backend`. Expect: the call resolves, `committed === true`, `warnings.length === 1`,
+   and the destination matches the source. Compare after the call, on new connections. Update the test count in Phase 6 Acceptance.
+4. This section: mark KI-1 as fixed.
+
+No migration, environment variable, blocked reason (Section 11) or `apps/web` change is needed.
+
+**What this fix does not cover.** A switch can still end as `failed` with cold already committed when:
+- the connection to cold drops during `dst commit` itself, so the client cannot know whether the server applied it;
+- any later step (4.4 step 7 onward) throws, for example Local is still unreachable at `detachSubscription`.
+
 ---
 
 ## Phase 3 — Replication control (`mirror-replication.ts`)
@@ -894,6 +969,7 @@ Static guards (before any connection), exit 1 on failure:
 5. `startAudit({ operation: 'switch-to-cold', flags: { dryRun, skipSourceCheck }, sourceUrl: localUrl, destinationUrl: coldUrl })`.
 6. `cloneDatabase({ sourceUrl: localUrl, destinationUrl: coldUrl, dryRun, log: console.log })`.
    If `--dry-run`: print the report, finish the audit, exit 0. **Nothing below runs in a dry run.**
+   See **KI-1** (end of Phase 2): an error from this call does not prove that cold is untouched. Implement this step as written.
 7. Move the mirror, in this exact order:
    1. `detachSubscription(admin)`
    2. `const oldActive = openPg(activeUrl)`; try `dropSlotIfExists(oldActive)` then `dropOrphanSyncSlots(oldActive)`; on error, only warn
