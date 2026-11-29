@@ -665,3 +665,4 @@ export * from './audit-report.ts';
 export * from './deep-parity.ts';
 export * from './mirror-shared.ts';
 export * from './db-clone.ts';
+export * from './mirror-replication.ts';
