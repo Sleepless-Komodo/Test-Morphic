@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phase 0 done; Phase 1 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0, Phase 0 and Phase 1 done; Phase 2 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -15,14 +15,24 @@ When this plan and your own judgment disagree, follow the plan and report the di
    Do not start the next phase.
 4. If any **Stop condition** happens, stop right away, change nothing else, and report.
 5. **Gate:** do not start Phase 1 until every **H0** box in Phase 8 is checked.
-6. Agents never edit this file. The human ticks the boxes in 0.2 and Phase 8.
+6. Agents may edit this file **only** to update the `Status:` line and Section 0.2 (ticking the phase box and writing a short completion summary) **after** all work and Acceptance checks for that phase are finished. Any other edit to this plan (rules, scope, code, or Phase 8 checkboxes) is forbidden unless the human explicitly instructs it.
 
-### 0.2 Progress (human ticks these; the human-only steps live in Phase 8 as checkboxes, not here)
+### 0.2 Progress (agent updates the completed phase box + summary only after all work and Acceptance checks finish; human-only steps live in Phase 8)
 
 - [x] Plan committed on branch `feat/db-replication-mirror` (commit `0e2c322`, 2026-11-29)
 - [x] Phase 0 — done 2026-11-29. Baseline on `morphic_test`: 607 tests, 600 pass, 7 fail, 0 skipped
       (failing: 1 `logger.test.ts` CONNECT_TIMEOUT, 1 `gateway.test.ts` P2-04, 4 `payments.test.ts` and 1 `phase5-payments.test.ts` with status 503; causes not investigated)
-- [ ] Phase 1 — H0 done (2026-11-29)
+- [x] Phase 1 — done 2026-11-29; accepted by the owner with the P1-04 note below.
+      - Done: created `mirror-shared.ts`; exported `FreshnessSnapshot`, `readFreshness` and `assertPrimaryNotBehind`;
+        added one export line to `index.ts`.
+      - Change beyond the first Phase 1 scope (requested by the owner): `TableSyncSpec` and `SYNC_PLAN` moved unchanged to
+        `sync-plan.ts`, because loading `sync.ts` first threw `Cannot access 'SYNC_PLAN' before initialization`.
+      - Checks: db and api typecheck pass; the moved block is identical to `HEAD`; 26 entries; loading `sync.ts` first now works.
+      - Full suite on `morphic_test`: 607 tests, 600 pass, 7 fail, 0 skipped. Same count as Phase 0, but one failure differs:
+        `gateway.test.ts` P1-04 failed (ran 122 s, got 200 instead of 429) and the `logger.test.ts` failure did not appear.
+        The other 6 match Phase 0 by file and error (payments by status 503).
+      - `gateway.test.ts` alone: 37 tests, 36 pass, only P2-04 fails; P1-04 passes in 0.8 s. The full suite was not rerun,
+        and why it was slow is not known. P1-04 counts requests per clock minute, so a slow run can fail it again.
 - [ ] Phase 2
 - [ ] Phase 3
 - [ ] Phase 4
@@ -54,7 +64,7 @@ Open questions for the human: <none | list>
 | `packages/db/**` | Read only, except the files a phase's Scope box lists |
 | `packages/shared/**` | **READ ONLY** |
 | `docs/**` | Read only, except in Phase 7 |
-| `docs/superpowers/plans/**` | **READ ONLY** (this plan is not yours to edit) |
+| `docs/superpowers/plans/**` | Read only, except updating the `Status:` line and Section 0.2 progress/summary of this plan **after** all phase work and Acceptance checks are done (other edits require explicit human instruction) |
 | `docker-compose.yml` | **READ ONLY** (not used for tests in this plan) |
 | `.env`, `.env.*` | **NEVER read, print, copy or edit.** They hold production secrets. `.env.*.example` files may be read. |
 | `node_modules/**`, `pnpm-lock.yaml` | Never edit. Do not add or upgrade dependencies. |
@@ -73,7 +83,7 @@ A phase's Scope box may narrow these rules further. It never widens them beyond 
 - Never run `drizzle-kit push`.
 - Never `git commit`, `git push`, `git reset`, `git checkout -- <file>` or `git stash`. The human commits.
 - Never delete or rename existing exported functions. Only add new exports (or add the `export` keyword where a phase says so).
-- Never change `SYNC_PLAN` order or contents in `packages/db/src/sync.ts`.
+- Never change `SYNC_PLAN` order or contents in `packages/db/src/sync-plan.ts`.
 - Do not "improve" code outside the lines the phase tells you to change. No drive-by refactors, renames or reformatting.
 - Code comments: write one only when it explains *why*. Never narrate what the next line does.
 
@@ -112,7 +122,7 @@ These were checked against the code on 2026-11-27 (commit `d1be774`).
 
 | Fact | Where |
 |---|---|
-| `SYNC_PLAN` lists **all 26** tables in FK-safe order (parents first). It is the single source of truth for the table list. | `packages/db/src/sync.ts` |
+| `SYNC_PLAN` lists **all 26** tables in FK-safe order (parents first). It is the single source of truth for the table list. | `packages/db/src/sync-plan.ts` (moved from `sync.ts` in Phase 1; `sync.ts` re-exports it) |
 | Every PK is `uuid` except `balances.user_id` (uuid) and `job_leases.job` (text). **Every table has a primary key** (required for replicating UPDATE/DELETE). **No serial/identity columns, so no sequences need resetting after COPY.** | `packages/db/src/schema.ts` |
 | No table has a foreign key **pointing to** `request_logs`, `sessions`, `verifications` or `job_leases`. Leaving them empty never breaks a foreign key. | `schema.ts` |
 | No generated columns exist. | `schema.ts` |
@@ -120,7 +130,7 @@ These were checked against the code on 2026-11-27 (commit `d1be774`).
 | `cli-migrate.ts` already connects to Neon with plain **postgres-js over TCP**, so TCP from the HP to Neon works. | `packages/db/src/cli-migrate.ts` |
 | Drizzle migration history is in schema `drizzle` (`drizzle.__drizzle_migrations`), not `public`. This plan adds **no** migration. | `packages/db/drizzle/` |
 | Drizzle `timestamp()` columns are read as JS `Date`, so today's sync cuts microseconds. | `deep-parity.ts:56` |
-| `assertPrimaryNotBehind` and `readFreshness` exist but are **not exported**. | `sync.ts` |
+| `assertPrimaryNotBehind` and `readFreshness` are **exported** (since Phase 1; they were not at `d1be774`). | `sync.ts` |
 | `startAudit({ operation, flags, sourceUrl, destinationUrl, details })` writes the audit chain. | `packages/db/src/audit-report.ts` |
 | API sync wiring: `runExclusiveSync`, `createTargetedSyncQueue`, `scheduleTargetedSync`, `checkSyncOnWriteEnabled` in `apps/api/src/lib/db-sync-queue.ts`; `runFallbackSyncJob(trigger, deps)` and `logStartupConfig` in `apps/api/src/lib/db-failover-monitor.ts` (boot call at line ~302); periodic call in `apps/api/src/index.ts:128`. | `apps/api/src/lib/` |
 | `dbSyncTracker.block(label, fields, err)` always logs `reason=primary-behind`. | `apps/api/src/lib/db-sync-log.ts` |
@@ -214,7 +224,7 @@ After the commit, the Local subscription is moved from the old Neon to the cold 
 
 **Steps**
 1. Confirm each row of Section 2 still holds. For `SYNC_PLAN`, count the entries:
-   `awk '/SYNC_PLAN: readonly/,/^\];/' packages/db/src/sync.ts | grep -c "tableName:"` → must print `26`.
+   `awk '/SYNC_PLAN: readonly/,/^\];/' packages/db/src/sync-plan.ts | grep -c "tableName:"` → must print `26`.
 2. Confirm `request_logs`, `sessions`, `verifications` and `job_leases` all appear in `SYNC_PLAN`.
 3. Confirm no foreign key in `schema.ts` references those 4 tables:
    `grep -n "references(() => \(requestLogs\|sessions\|verifications\|jobLeases\)\." packages/db/src/schema.ts` → must print nothing.
@@ -231,20 +241,23 @@ After the commit, the Local subscription is moved from the old Neon to the cold 
 
 **Scope**
 - READ: `packages/db/**`
-- WRITE: create `packages/db/src/mirror-shared.ts`; edit `packages/db/src/sync.ts` **only** to add the word `export`
+- WRITE: create `packages/db/src/mirror-shared.ts` and `packages/db/src/sync-plan.ts`; edit `packages/db/src/sync.ts` **only** to
+  move `TableSyncSpec` and `SYNC_PLAN` to `sync-plan.ts` (importing and re-exporting both) and to add the word `export`
   before `async function readFreshness`, before `async function assertPrimaryNotBehind`, and before `interface FreshnessSnapshot`;
   edit `packages/db/src/index.ts` **only** to append one export line at the end
-- FORBIDDEN: any other change to `sync.ts` or `index.ts`
+- FORBIDDEN: any other change to `sync.ts` or `index.ts`. `sync-plan.ts` must not import `index.ts` or `sync.ts`:
+  `mirror-shared.ts` reads `SYNC_PLAN` while it loads, so that import cycle throws `Cannot access 'SYNC_PLAN' before initialization`.
 
 **Steps**
-1. In `sync.ts`, add `export` to exactly those three declarations. Change nothing else.
+1. Move `TableSyncSpec` and `SYNC_PLAN` unchanged from `sync.ts` to `sync-plan.ts`, then import and re-export both in `sync.ts`.
+   Add `export` to exactly the three declarations named in Scope. Change nothing else.
 2. Create `packages/db/src/mirror-shared.ts` with this content:
 
 ```ts
 import { getTableColumns } from 'drizzle-orm';
 import postgres, { type Sql } from 'postgres';
 import { sanitizeErrorForLog } from './index.ts';
-import { SYNC_PLAN } from './sync.ts';
+import { SYNC_PLAN } from './sync-plan.ts';
 
 /** For cleanup after a first error: the cleanup failure is logged, the first error is still thrown by the caller. */
 export const warnCleanup =
@@ -422,7 +435,8 @@ export async function ledgerFingerprint(sql: Sql): Promise<string> {
 **Acceptance**
 - `pnpm --filter @morphic/db typecheck` passes.
 - `pnpm --filter @morphic/api typecheck` passes.
-- `git diff packages/db/src/sync.ts` shows exactly 3 changed lines, each adding only `export `.
+- `TableSyncSpec` and `SYNC_PLAN` in `sync-plan.ts` are identical to the original block, `sync.ts` still exports both,
+  and the only other changes in `sync.ts` are the three added `export` words plus the new import and re-export lines.
 
 **If typecheck fails** on `sql.unsafe<...>` generics, remove the generic and cast the result
 (`as unknown as { n: string; h: string }[]`). Do not change anything else.
