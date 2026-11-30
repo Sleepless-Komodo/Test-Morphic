@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–6 done; Phase 7 can start · Written 2026-11-27 · Status updated 2026-11-30 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–7 done; Phase 8 H2–H5 (human only) are next · Written 2026-11-27 · Status updated 2026-11-30 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -131,7 +131,24 @@ When this plan and your own judgment disagree, follow the plan and report the di
       - Open (old failures): the five payment tests get 503. The only 503 found in the code on that route is
         `payment_channel_not_configured`. The owner did not add `DUITKU_PRIMARY_PAYMENT_METHOD` to `.env.test`; whether
         adding it makes them pass has not been tested. `gateway.test.ts` P2-04 was not investigated.
-- [ ] Phase 7
+- [x] Phase 7 — done 2026-11-30. Docs only; no tests, typecheck or database commands were run.
+      - Done: added Section 4 (Indonesian) at the end of `docs/HOW_TO_MIGRATE_N_SYNC_DB.md` and the one-line pointer at the
+        top of Section 0. No old line was removed. Before this plan update, `git diff --stat` showed that file and `CLAUDE.md`
+        (changed on this branch before this phase, not touched).
+      - The `antislop:antislop-copywriting` skill was not available.
+      - Deviation: H1 in the doc also lists the three `morphic_mirror_*_test` databases (see Phase 6). The doc leaves out the
+        "verified" dates, checkboxes and reported versions, and says to migrate each test database instead of "24 of 24".
+      - Added beyond the runbook, from the code: a short overview at the top of Section 4, and a line saying that the API logs
+        `BLOCKED reason=...` / `FAIL kind=replication` while the CLIs print `[db-mirror] blocked reason=...`.
+      - Follow-up requested by the owner (same day), outside the Phase 7 content list: the doc now has a different H4 rollback,
+        the KI-1 warning at M4, and "If `pnpm db:migrate` fails" (4.8, linked from H2).
+      - The doc's H4 rollback differs from Phase 8, which calls the running subscription harmless and drops it with
+        `db:mirror-bootstrap`. By reading the code, `legacy` sync writes into the still-subscribed Local, which can make the
+        apply worker fail on a duplicate key; the mirror health check is off in `legacy`; and `db:mirror-bootstrap` rebuilds
+        the subscription. The doc detaches the subscription and drops the slot before `legacy` starts. The risk was not
+        reproduced, and the manual SQL has not been run (the mirror tests' cleanup uses the same steps through
+        `detachSubscription` and `dropSlotIfExists`).
+      - Open: the Phase 8 H4 rollback line is unchanged.
 - [ ] Production setup: Phase 8 H2–H5
 
 ### 0.1 Report format (end of every session)
