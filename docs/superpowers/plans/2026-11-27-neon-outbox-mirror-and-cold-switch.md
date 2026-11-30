@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–5 done; Phase 6 can start · Written 2026-11-27 · Status updated 2026-11-29 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–6 done; Phase 7 can start · Written 2026-11-27 · Status updated 2026-11-30 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -89,7 +89,48 @@ When this plan and your own judgment disagree, follow the plan and report the di
       - Known wording gaps, left as the plan says: with `replication`, a `DRIFT` verdict can still log
         "running catch-up sync now" (only the health check runs); the `DB_SYNC_ON_WRITE=false` warning still mentions the
         periodic sync; the comment above `block` mentions only the primary-behind case.
-- [ ] Phase 6 — needs H1 (done)
+- [x] Phase 6 — done 2026-11-30 (test runs 2026-11-29). Accepted by the owner with the run 2 note below.
+      - Done: created `db-mirror.integration.test.ts` with the 13 tests. All 13 passed in all three full-suite runs after the
+        schema fix, with no skips and no cleanup warnings.
+      - Deviation (approved): the test uses `morphic_mirror_a_test`, `morphic_mirror_local_test` and `morphic_mirror_b_test`
+        (created and migrated by the owner), not the three databases named in this plan. `db-switch.integration.test.ts` wipes
+        those three, and test files run in parallel. The constants, the database name check in `wipe()` and the skip message
+        were changed to match.
+      - Deviation (approved): `beforeEach` drops the subscription and slots before the wipe, so an interrupted run cannot
+        break the next one.
+      - Deviation (outside Scope, approved): in `schema.ts`, `abuseCases.updatedAt` used `now()`, which names the column
+        `created_at`. Changed to `updatedAt()`. Before the fix the test file gave 10 pass, 3 fail: every test that reached the
+        clone's COPY failed with `42701 column "created_at" specified more than once`. No migration: `0022_abuse_cases.sql`
+        already creates `updated_at`. db, api and web typecheck pass.
+        - The bug dates from the commit that added the table (`ead64d4`). Drizzle's generated INSERT listed `created_at`
+          twice and an UPDATE of `updatedAt` wrote `created_at` (generated SQL only; neither was run against a database).
+          `apps/web` gets the fix only after it is deployed. Production data was not checked.
+      - Test additions beyond the list: tests 1 and 2 assert more; test 4 puts only one user on B, so a wrong commit changes
+        the row counts; tests 12 and 13 print diagnostics. In test 1, the zero-row checks on `verifications`, `job_leases`
+        and `request_logs` prove nothing, because no test row is inserted into them.
+      - Full suite, target 620 tests, 614 pass, 6 fail, 0 skipped:
+
+        | Run | Pass / fail / skip | Compared with the Phase 5 log |
+        |---|---|---|
+        | 1 | 614 / 6 / 0 | Same 6 failures (test name, first error lines, actual/expected) |
+        | 2 | 613 / 7 / 0 | Same 6, plus the `neon-fetch.test.ts` test below |
+        | 3 | 614 / 6 / 0 | Same 6 failures |
+
+        Those 6 also match the Phase 0 log on `morphic_test` the same way.
+      - Run 2 note: `retry delays are spread out and never push a request past its budget` failed with `0 !== 1` (the
+        server had counted no request). Both `neon-fetch` files are identical to commit `1fa7b09`. The test gives a request
+        150 ms. In a scratch script with the real `createNeonFetch`, stalling the event loop for 300 ms gave `ETIMEDOUT` and
+        0 hits in 20 of 20 tries; without the stall, 1 hit in 20 of 20. The test alone passed 20 of 20. A stall is the likely
+        cause, but the run 2 log does not show it, and extra load from the new test file cannot be ruled out. The test was
+        not changed.
+      - Test 12 passed: `confirmedLsn` moved 113–202 ms after the 500-row insert started (5 runs). The test cannot show that
+        those rows caused the move.
+      - Open, check before H4: in every run, test 13 passed through `subscriber disconnected`, so the `stalled` branch has
+        never run. On a periodic check `stalled` alerts at once, `disconnected` only after 3 failures in a row.
+      - Open: no test clones an `abuse_cases` row (the table is empty in the mirror tests). KI-1 is still not fixed.
+      - Open (old failures): the five payment tests get 503. The only 503 found in the code on that route is
+        `payment_channel_not_configured`. The owner did not add `DUITKU_PRIMARY_PAYMENT_METHOD` to `.env.test`; whether
+        adding it makes them pass has not been tested. `gateway.test.ts` P2-04 was not investigated.
 - [ ] Phase 7
 - [ ] Production setup: Phase 8 H2–H5
 
